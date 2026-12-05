@@ -637,6 +637,10 @@ int handle_tracee_event(Tracee *tracee, int tracee_status)
                 check_architecture(tracee);
             }
             VERBOSE(tracee, (int)(tracee->vpid != 1), "vpid %" PRIu64 ": terminated by signal %d", tracee->vpid, WTERMSIG(tracee_status));
+            if (tracee->vpid == 1 && !were_all_tracees_killed()) {
+                atomic_store_explicit(&last_exit_status, 128 + WTERMSIG(tracee_status),
+                                      memory_order_release);
+            }
         }
 
         if (tracee->vpid == 1) {

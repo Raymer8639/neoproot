@@ -457,10 +457,10 @@ void chop_finality(char *path)
     size_t len = strlen(path);
     if (len < 2) return;
 
-    if (path[len-1] == '.')
-        path[(len == 2) ? len-1 : len-2] = '\0';
-    else if (path[len-1] == '/')
-        path[len-1] = '\0';
+    if (path[len - 2] == '/' && path[len - 1] == '.')
+        path[len == 2 ? 1 : len - 2] = '\0';
+    else if (path[len - 1] == '/')
+        path[len - 1] = '\0';
 }
 
 int readlink_proc_pid_fd(pid_t pid, int fd, char path[PATH_MAX])

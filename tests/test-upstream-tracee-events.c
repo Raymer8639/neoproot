@@ -9,6 +9,7 @@ long tracee_test_ptrace(enum __ptrace_request request, ...);
 static unsigned long message;
 static int expected_flags, fetches, translations, resolved, adopted;
 static int fetch_error, message_error;
+static bool all_killed;
 
 long tracee_test_ptrace(enum __ptrace_request request, ...)
 {
@@ -28,7 +29,7 @@ long tracee_test_ptrace(enum __ptrace_request request, ...)
         errno = fetch_error;
         return fetch_error ? -1 : 0;
     }
-    assert(request == PTRACE_SETREGSET);
+    assert(request == PTRACE_SETREGSET || request == PTRACE_DETACH);
     return 0;
 }
 
@@ -40,7 +41,8 @@ void translate_syscall(Tracee *t) { translations++; t->status = !t->status; }
 void resolve_pending_child(Tracee *t) { resolved++; t->pending_child = false; }
 void adopt_held_children(void) { adopted++; }
 int new_child(Tracee *t, word_t flags) { (void)t; (void)flags; abort(); }
-void terminate_tracee(Tracee *t) { (void)t; abort(); }
+void terminate_tracee(Tracee *t) { t->terminated = true; }
+bool were_all_tracees_killed(void) { return all_killed; }
 int handle_seccomp_event(Tracee *t) { (void)t; abort(); }
 int translate_path(Tracee *t, char path[PATH_MAX], int fd, const char *name, bool follow)
 { (void)t; (void)path; (void)fd; (void)name; (void)follow; abort(); }
@@ -115,6 +117,26 @@ int main(void)
     t = fresh(); t.exe = NULL;
     assert(handle_tracee_event(&t, SIGSTOP << 8 | 0x7f) == -1);
     assert(t.sigstop == SIGSTOP_PENDING && adopted == 1);
+    /* Root exit wakes the event loop; do not send a signal to the runner. */
+    assert(signal(SIGUSR1, SIG_IGN) != SIG_ERR);
+    atomic_store(&main_pid, getpid());
+    atomic_store(&last_exit_status, 4);
+    t = fresh(); t.vpid = 2;
+    assert(handle_tracee_event(&t, SIGTERM) == 0 && t.terminated);
+    assert(atomic_load(&last_exit_status) == 4);
+
+    t = fresh(); t.vpid = 1;
+    assert(handle_tracee_event(&t, SIGTERM) == 0 && t.terminated);
+    assert(atomic_load(&last_exit_status) == 128 + SIGTERM);
+
+    all_killed = true;
+    t = fresh(); t.vpid = 1;
+    assert(handle_tracee_event(&t, SIGKILL) == 0 && t.terminated);
+    assert(atomic_load(&last_exit_status) == 128 + SIGTERM);
+
+    t = fresh(); t.vpid = 1;
+    assert(handle_tracee_event(&t, 7 << 8) == 0 && t.terminated);
+    assert(atomic_load(&last_exit_status) == 7);
     puts("upstream tracee events: PASS");
     return 0;
 }

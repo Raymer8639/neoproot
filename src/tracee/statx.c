@@ -47,6 +47,12 @@ static int statx_host_path(const char *path, int flags, unsigned int mask,
 HOT
 int handle_statx_syscall(Tracee *restrict tracee, bool from_sigsys)
 {
+    const long result = (long)peek_reg(tracee, CURRENT, SYSARG_RESULT);
+    /* Preserve argument/path errors; only the existing compatibility cases
+     * may retry through stat/lstat at syscall exit. */
+    if (!from_sigsys && result < 0 && result != -ENOSYS && result != -EPERM)
+        return (int)result;
+
     const RegVersion reg_ver = from_sigsys ? CURRENT : ORIGINAL;
     struct statx_syscall_state state = {
         .statx_buf = {0}, // 彻底清零，避免栈垃圾数据泄露

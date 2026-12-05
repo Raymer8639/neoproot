@@ -54,21 +54,51 @@ static bool probe_f2fs_bug(const Tracee *tracee) {
 
     bool result = false;
     if (LIKELY(access(f3, F_OK) != 0)) {
-        int ws = 0;
+        int pipe_fds[2];
+        if (pipe(pipe_fds) < 0) {
+            note(tracee, WARNING, SYSTEM, "pipe() failed for f2fs bug probe");
+            goto cleanup;
+        }
         pid_t pid = fork();
         if (pid == 0) {
+            close(pipe_fds[0]);
             fd = open(f3, O_WRONLY | O_CREAT, 0600);
-            _exit((fd < 0 && errno == EEXIST) ? 1 : 0);
+            int error = fd < 0 ? errno : 0;
+            if (fd >= 0)
+                close(fd);
+            ssize_t n;
+            do {
+                n = write(pipe_fds[1], &error, sizeof(error));
+            } while (n < 0 && errno == EINTR);
+            _exit(n == sizeof(error) ? 0 : 1);
         }
-        if (pid != -1) {
-            waitpid(pid, &ws, 0);
-            if (WIFEXITED(ws) && WEXITSTATUS(ws) == 1)
-                result = true;
+        close(pipe_fds[1]);
+        if (pid < 0) {
+            close(pipe_fds[0]);
+            note(tracee, WARNING, SYSTEM, "fork() failed for f2fs bug probe");
+            goto cleanup;
         }
+
+        /* Instrumentation can rewrite exit status. Only the pipe carries the result. */
+        int error;
+        ssize_t n;
+        do {
+            n = read(pipe_fds[0], &error, sizeof(error));
+        } while (n < 0 && errno == EINTR);
+        close(pipe_fds[0]);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+            ;
+        if (n != sizeof(error))
+            note(tracee, WARNING, INTERNAL, "f2fs bug probe did not report a result");
+        else if (error == EEXIST)
+            result = true;
+        else if (error != 0)
+            note(tracee, WARNING, INTERNAL, "f2fs bug probe open() failed with errno %d", error);
     } else {
         result = true;
     }
 
+cleanup:
     unlink(f1);
     unlink(f2);
     unlink(f3);

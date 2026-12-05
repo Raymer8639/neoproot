@@ -331,34 +331,24 @@ Binding *copy_binding(const Tracee *tracee, const TALLOC_CTX *context,
 	return copy;
 }
 
-static int remove_bindings(Bindings *restrict bindings) {
-	Tracee *tracee = TRACEE(bindings);
-	Binding *b, *next;
-	if (bindings == tracee->fs->bindings.pending) {
-		b = CIRCLEQ_FIRST(bindings);
-		while (b != (void*)bindings) {
-			next = CIRCLEQ_NEXT(b, link.pending);
-			CIRCLEQ_REMOVE_(tracee, b, pending);
-			b = next;
-		}
-	} else if (bindings == tracee->fs->bindings.guest) {
-		b = CIRCLEQ_FIRST(bindings);
-		while (b != (void*)bindings) {
-			next = CIRCLEQ_NEXT(b, link.guest);
-			CIRCLEQ_REMOVE_(tracee, b, guest);
-			b = next;
-		}
-	} else if (bindings == tracee->fs->bindings.host) {
-		b = CIRCLEQ_FIRST(bindings);
-		while (b != (void*)bindings) {
-			next = CIRCLEQ_NEXT(b, link.host);
-			CIRCLEQ_REMOVE_(tracee, b, host);
-			b = next;
-		}
-	}
-	fast_bzero(bindings, sizeof(Bindings));
-	return 0;
+/* A list can outlive its tracee attachment during chroot or unshare. */
+#define DEFINE_BINDING_DESTRUCTOR(side) \
+static int remove_##side##_bindings(Bindings *bindings) { \
+	Binding *b = CIRCLEQ_FIRST(bindings); \
+	while (b != (void *)bindings) { \
+		Binding *next = CIRCLEQ_NEXT(b, link.side); \
+		CIRCLEQ_REMOVE(bindings, b, link.side); \
+		b->link.side.cqe_next = NULL; \
+		b->link.side.cqe_prev = NULL; \
+		talloc_unlink(bindings, b); \
+		b = next; \
+	} \
+	return 0; \
 }
+DEFINE_BINDING_DESTRUCTOR(pending)
+DEFINE_BINDING_DESTRUCTOR(guest)
+DEFINE_BINDING_DESTRUCTOR(host)
+#undef DEFINE_BINDING_DESTRUCTOR
 
 Binding *new_binding(Tracee *restrict tracee, const char *host, const char *guest, bool must_exist) {
 	if (UNLIKELY(!tracee->fs->bindings.pending)) {
@@ -366,7 +356,7 @@ Binding *new_binding(Tracee *restrict tracee, const char *host, const char *gues
 		if (UNLIKELY(!tracee->fs->bindings.pending))
 			return NULL;
 		CIRCLEQ_INIT(tracee->fs->bindings.pending);
-		talloc_set_destructor(tracee->fs->bindings.pending, remove_bindings);
+		talloc_set_destructor(tracee->fs->bindings.pending, remove_pending_bindings);
 	}
 	Binding *b = talloc_zero(tracee->ctx, Binding);
 	if (UNLIKELY(!b))
@@ -476,8 +466,8 @@ int initialize_bindings(Tracee *restrict tracee) {
 		return -1;
 	CIRCLEQ_INIT(tracee->fs->bindings.guest);
 	CIRCLEQ_INIT(tracee->fs->bindings.host);
-	talloc_set_destructor(tracee->fs->bindings.guest, remove_bindings);
-	talloc_set_destructor(tracee->fs->bindings.host,  remove_bindings);
+	talloc_set_destructor(tracee->fs->bindings.guest, remove_guest_bindings);
+	talloc_set_destructor(tracee->fs->bindings.host,  remove_host_bindings);
 	Binding *b, *prev;
 	for (b = CIRCLEQ_LAST(tracee->fs->bindings.pending);
 	     b != (void*)tracee->fs->bindings.pending;
