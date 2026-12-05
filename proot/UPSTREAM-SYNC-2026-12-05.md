@@ -1,6 +1,6 @@
 # Neoproot 上游同步审查 — 2026-12-05
 
-状态：**适用窄修已移植；Termux 真机宿主验证与 PR CI 尚待完成。** 工作分支 `sync/upstream-20261205`，隔离工作树 `.worktrees/neoproot-upstream-20261205`，基线 `d5d93f6d12825d4b4696c25bf9a9c33b215be7d0`（v6.0.4.1）。原 `proot/neoproot` 检出有本地改动且落后远端 3 提交，未改未重置。已提交 `4f19a0f`；未触碰 Termux 安装版。
+状态：**适用窄修已合并**。PR #107 squash merge 至 `master`，合并提交 `5dd8ae8df395244cd73dab4266cc58a101e2745e`。候选分支为 `sync/upstream-20261205`，隔离工作树 `.worktrees/neoproot-upstream-20261205`，基线 `d5d93f6d12825d4b4696c25bf9a9c33b215be7d0`（v6.0.4.1）。原 `proot/neoproot` 检出有本地改动且落后远端 3 提交，未改未重置；未触碰 Termux 安装版。
 
 ## 来源 refs
 
@@ -33,5 +33,4 @@
 - `test-upstream-tracee.sh` 的 lifecycle/events/SIGSYS snapshots/empty guest cwd/kernel error 测试 PASS。
 - `test-upstream-core.sh`、`test-upstream-proot-me.sh`、`test-upstream-l2s-logic.sh`（多次配置）、`test-upstream-fake-id.sh`、`test-upstream-meta-tree.sh`、`test-upstream-readlink.sh`、`test-upstream-sendmmsg.sh` PASS；PR_GET_AUXV 按宿主能力跳过一项。
 - **Termux native untraced scratch clone**：branch `sync/upstream-20261205` 原生 clang/UPX build PASS；新增 dot/chdir/chroot binding 集成 PASS；现有 bwrap `RESOLVE_IN_ROOT`、procfd mount target、cwd dirfd、oldroot-bind 和 binding-cache 回归全部 PASS；主 tracee SIGSEGV 退出码为 139。scratch 目录在 `$PREFIX/tmp` 中以唯一名创建，测试后已清理；未替换安装版，也未运行测试时的 installed Neoproot。
-- GitHub push 首轮因本地 GitHub OAuth credential 无 `workflow` scope 被拒；分支提交历史已重写为不改 `.github/workflows/ci.yml`，新提交 `4f19a0f` 已成功推送。后续需开 PR 等现有 CI，不改 workflow scope。
-- 不创建版本标签/Release，不替换安装中的 Termux 程序；完整 CI 和 PR 状态仍待确认。
+- GitHub PR #107 的 build release / portable 全绿；release job按兼容性更新跳过。合并后 master push CI `47467283103` 的 build release / portable 也全绿。无版本标签/Release，无安装版替换/设备部署。
