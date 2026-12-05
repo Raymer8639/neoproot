@@ -843,8 +843,15 @@ int swap_config(Tracee *a, Tracee *b) {
     return 0;
 }
 
+static volatile sig_atomic_t all_tracees_killed;
+
+bool were_all_tracees_killed(void) {
+    return all_tracees_killed != 0;
+}
+
 // 信号处理安全版，异步信号安全，无死锁
 void kill_all_tracees(void) {
+    all_tracees_killed = 1;
     // 信号重入保护，防止嵌套调用死锁
     if (atomic_flag_test_and_set_explicit(&signal_in_progress, memory_order_acquire)) {
         return;

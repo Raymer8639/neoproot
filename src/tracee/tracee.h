@@ -273,7 +273,8 @@ extern Tracee *new_dummy_tracee(TALLOC_CTX *context);
 extern void terminate_tracee(Tracee *tracee);
 extern void free_terminated_tracees();
 extern int swap_config(Tracee *tracee1, Tracee *tracee2);
-extern void kill_all_tracees();
+extern void kill_all_tracees(void);
+extern bool were_all_tracees_killed(void);
 
 typedef LIST_HEAD(tracees, tracee) Tracees;
 extern Tracees *get_tracees_list_head();

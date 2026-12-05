@@ -122,6 +122,19 @@ int main(void)
         assert(sx.stx_ino==cwd_stat.st_ino);
     }
     assert(rmdir(directory)==0);
-    puts("upstream tracee SIGSYS snapshots and empty guest cwd: PASS");
+
+    /* A real kernel error must leave both the path and the result buffer alone. */
+    static const int errors[] = { EINVAL, ENOENT, ENOTDIR, EACCES };
+    struct statx before = sx;
+    normal_exit_path = true;
+    for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i) {
+        int translations_before = translated;
+        int notifications_before = statx_events;
+        poke_reg(&t, SYSARG_RESULT, -(long)errors[i]);
+        assert(handle_statx_syscall(&t, false) == -errors[i]);
+        assert(translated == translations_before && statx_events == notifications_before);
+        assert(memcmp(&sx, &before, sizeof(sx)) == 0);
+    }
+    puts("upstream tracee SIGSYS snapshots, empty guest cwd and kernel errors: PASS");
     return 0;
 }

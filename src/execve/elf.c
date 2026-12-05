@@ -85,19 +85,29 @@ int iterate_program_headers(const Tracee *tracee, int fd, const ElfHeader *elf_h
 	if (UNLIKELY(phnum == 0 || phentsize != sizeof(ProgramHeader)))
 		return -ENOTSUP;
 
-	if (UNLIKELY(lseek(fd, phoff, SEEK_SET) < 0))
-		return -errno;
+	/* Callbacks may seek on fd. Read the table at explicit offsets. */
+	ProgramHeader batch[16];
+	for (size_t i = 0; i < phnum; ) {
+		size_t wanted = phnum - i;
+		if (wanted > sizeof(batch) / sizeof(batch[0]))
+			wanted = sizeof(batch) / sizeof(batch[0]);
 
-	for (uint16_t i = 0; LIKELY(i < phnum); i++) {
-		ProgramHeader ph;
-		ssize_t nb = read(fd, &ph, sizeof(ph));
+		uint64_t start = (uint64_t)i * sizeof(batch[0]);
+		if (phoff > INT64_MAX - start)
+			return -EINVAL;
+		ssize_t nb = pread(fd, batch, wanted * sizeof(batch[0]), (off_t)(phoff + start));
+		if (nb < 0)
+			return -errno;
 
-		if (UNLIKELY(nb != sizeof(ph)))
-			return nb < 0 ? -errno : -ENOTSUP;
-
-		int ret = callback(elf_header, &ph, data);
-		if (ret != 0)
-			return ret;
+		size_t complete = (size_t)nb / sizeof(batch[0]);
+		for (size_t j = 0; j < complete; j++) {
+			int ret = callback(elf_header, &batch[j], data);
+			if (ret != 0)
+				return ret;
+		}
+		if (complete < wanted)
+			return -ENOTSUP;
+		i += complete;
 	}
 
 	return 0;

@@ -2454,9 +2454,17 @@ int translate_syscall_enter(Tracee *tracee)
         char *tmp;
 
         if (syscall_number == PR_chdir) {
+            if (peek_reg(tracee, CURRENT, SYSARG_1) == 0) {
+                status = -EFAULT;
+                break;
+            }
             status = get_sysarg_path(tracee, path, SYSARG_1);
             if (status < 0)
                 break;
+            if (path[0] == '\0') {
+                status = -ENOENT;
+                break;
+            }
 
             status = join_paths(2, oldpath, path, ".");
             if (status < 0)
