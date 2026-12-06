@@ -14,11 +14,13 @@
 #include "syscall/syscall.h"
 #include "syscall/sysnum.h"
 #include "syscall/socket.h"
+#include "syscall/netlink_fds.h"
 #include "syscall/compat_policy.h"
 #include "syscall/readlink_result.h"
 #include "syscall/chain.h"
 #include "syscall/heap.h"
 #include "syscall/rlimit.h"
+#include "syscall/pipe_shadow.h"
 #include "execve/execve.h"
 #include "tracee/tracee.h"
 #include "tracee/reg.h"
@@ -343,6 +345,26 @@ void translate_syscall_exit(Tracee *tracee)
     syscall_result = peek_reg(tracee, CURRENT, SYSARG_RESULT);
 
     switch (syscall_number) {
+    case PR_socket:
+        if (tracee->pending_netlink_socket) {
+            int fd = (int)syscall_result;
+            if (fd >= 0)
+                (void)add_netlink_socket(tracee, fd,
+                                         tracee->pending_netlink_socket_fake);
+            tracee->pending_netlink_socket = false;
+            tracee->pending_netlink_socket_fake = false;
+        }
+        goto end;
+
+    case PR_pipe2:
+        if ((int)syscall_result >= 0) {
+            int pipe_fds[2];
+            word_t output = peek_reg(tracee, ORIGINAL, SYSARG_1);
+            if (output != 0 && read_data(tracee, pipe_fds, output, sizeof(pipe_fds)) >= 0)
+                shadow_pipe_read_end(tracee->pid, pipe_fds[0]);
+        }
+        goto end;
+
     case PR_brk:
         translate_brk_exit(tracee);
         goto end;
@@ -1059,52 +1081,6 @@ write_back:
             (int)peek_reg(tracee, CURRENT, SYSARG_RESULT) == -EACCES)
         {
             poke_reg(tracee, SYSARG_RESULT, -EOPNOTSUPP);
-        }
-        goto end;
-
-    case PR_socket:
-        /* 上游 4abc88b：记录被替换成 AF_UNIX 的假 netlink fd。 */
-        if (tracee->pending_fake_netlink_socket) {
-            int fd = (int) peek_reg(tracee, CURRENT, SYSARG_RESULT);
-            if (fd >= 0) {
-                int i;
-                if (tracee->fake_netlink_fds_count < MAX_FAKE_NETLINK_FDS) {
-                    bool present = false;
-                    for (i = 0; i < tracee->fake_netlink_fds_count; i++) {
-                        if (tracee->fake_netlink_fds[i].fd == fd) {
-                            present = true;
-                            break;
-                        }
-                    }
-                    if (!present) {
-                        struct fake_netlink_socket *sock =
-                            &tracee->fake_netlink_fds[tracee->fake_netlink_fds_count++];
-                        memset(sock, 0, sizeof(*sock));
-                        sock->fd = fd;
-                    }
-                }
-            }
-            tracee->pending_fake_netlink_socket = false;
-        }
-
-        /* 上游 87af48f：记录宿主直接给的真实 NETLINK_ROUTE socket。 */
-        if (tracee->pending_real_netlink_socket) {
-            int fd = (int) peek_reg(tracee, CURRENT, SYSARG_RESULT);
-            if (fd >= 0) {
-                int i;
-                if (tracee->netlink_route_fds_count < MAX_NETLINK_ROUTE_FDS) {
-                    bool present = false;
-                    for (i = 0; i < tracee->netlink_route_fds_count; i++) {
-                        if (tracee->netlink_route_fds[i] == fd) {
-                            present = true;
-                            break;
-                        }
-                    }
-                    if (!present)
-                        tracee->netlink_route_fds[tracee->netlink_route_fds_count++] = fd;
-                }
-            }
-            tracee->pending_real_netlink_socket = false;
         }
         goto end;
 

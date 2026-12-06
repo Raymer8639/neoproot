@@ -31,10 +31,10 @@
 #include "syscall/syscall.h"
 #include "syscall/sysnum.h"
 #include "syscall/socket.h"
+#include "syscall/netlink_fds.h"
 #include "ptrace/ptrace.h"
 #include "ptrace/wait.h"
 #include "syscall/heap.h"
-#include "syscall/pipe_shadow.h"
 #include "extension/extension.h"
 #include "compat.h"
 #include "syscall/compat_policy.h"
@@ -1180,19 +1180,10 @@ blocked:
 #endif
 }
 
-/* 上游 4abc88b + f97b627：AF_NETLINK 仿真辅助。 */
-static struct fake_netlink_socket *fake_netlink_socket(Tracee *tracee, int fd)
+static NetlinkSocket *fake_netlink_socket(Tracee *tracee, int fd)
 {
-    int i;
-
-    if (fd < 0)
-        return NULL;
-
-    for (i = 0; i < tracee->fake_netlink_fds_count; i++)
-        if (tracee->fake_netlink_fds[i].fd == fd)
-            return &tracee->fake_netlink_fds[i];
-
-    return NULL;
+    NetlinkSocket *socket = get_netlink_socket(tracee, fd);
+    return socket != NULL && socket->fake ? socket : NULL;
 }
 
 static bool is_fake_netlink_fd(Tracee *tracee, int fd)
@@ -1200,42 +1191,12 @@ static bool is_fake_netlink_fd(Tracee *tracee, int fd)
     return fake_netlink_socket(tracee, fd) != NULL;
 }
 
-static void unmark_fake_netlink_fd(Tracee *tracee, int fd)
+static bool is_netns_netlink_fd(Tracee *tracee, int fd)
 {
-    struct fake_netlink_socket *sock = fake_netlink_socket(tracee, fd);
-
-    if (sock == NULL)
-        return;
-
-    talloc_free(sock->reply);
-    *sock = tracee->fake_netlink_fds[--tracee->fake_netlink_fds_count];
-}
-
-/* 上游 87af48f：真实 NETLINK_ROUTE socket 的跟踪。 */
-static bool is_netlink_route_fd(const Tracee *tracee, int fd)
-{
-    int i;
-    if (fd < 0)
+    if (!tracee->fake_netns)
         return false;
-    for (i = 0; i < tracee->netlink_route_fds_count; i++)
-        if (tracee->netlink_route_fds[i] == fd)
-            return true;
-    return false;
-}
-
-static void unmark_netlink_route_fd(Tracee *tracee, int fd)
-{
-    int i;
-    for (i = 0; i < tracee->netlink_route_fds_count; i++) {
-        if (tracee->netlink_route_fds[i] == fd) {
-            tracee->netlink_route_fds[i] =
-                tracee->netlink_route_fds[--tracee->netlink_route_fds_count];
-            break;
-        }
-    }
-
-    if (tracee->netlink_ack_pending && tracee->netlink_ack_fd == fd)
-        tracee->netlink_ack_pending = false;
+    NetlinkSocket *socket = get_netlink_socket(tracee, fd);
+    return socket != NULL && !socket->fake;
 }
 
 static bool msghdr_first_iovec(const Tracee *tracee, word_t msghdr_addr,
@@ -1269,35 +1230,35 @@ static bool nl_type_reconfigures(uint16_t type)
     return ((type - RTM_BASE) & 3) != 2 /* RTM_GET* */;
 }
 
-static bool is_netns_netlink_fd(const Tracee *tracee, int fd)
-{
-    return tracee->fake_netns && is_netlink_route_fd(tracee, fd);
-}
-
 static void note_netns_netlink_request(Tracee *tracee, int fd,
                                        word_t buf_addr, word_t buf_len)
 {
     struct nlmsghdr hdr;
-
-    if (!is_netns_netlink_fd(tracee, fd))
-        return;
-
+    NetlinkSocket *socket;
     if (buf_addr == 0 || buf_len < sizeof(hdr))
         return;
+    if (!is_netns_netlink_fd(tracee, fd))
+        return;
+    socket = get_netlink_socket(tracee, fd);
+    if (socket == NULL)
+        return;
+
     if (read_data(tracee, &hdr, buf_addr, sizeof(hdr)) < 0)
         return;
 
     if (!nl_type_reconfigures(hdr.nlmsg_type))
         return;
 
-    tracee->netlink_ack_pending = true;
-    tracee->netlink_ack_fd      = fd;
-    tracee->netlink_ack_seq     = hdr.nlmsg_seq;
+    socket->ack_pending = true;
+    socket->ack_seq = hdr.nlmsg_seq;
 }
 
 static void note_netns_netlink_reply(Tracee *tracee, int fd)
 {
-    if (!tracee->netlink_ack_pending || tracee->netlink_ack_fd != fd)
+    if (!tracee->fake_netns)
+        return;
+    NetlinkSocket *socket = get_netlink_socket(tracee, fd);
+    if (socket == NULL || socket->fake || !socket->ack_pending)
         return;
 
     tracee->sysexit_pending = true;
@@ -1315,9 +1276,11 @@ void handle_netlink_reply_exit(Tracee *tracee, word_t syscall_number)
     int result;
     int error;
 
-    if (!tracee->netlink_ack_pending)
+    if (!tracee->fake_netns)
         return;
-    if ((int) peek_reg(tracee, ORIGINAL, SYSARG_1) != tracee->netlink_ack_fd)
+    NetlinkSocket *socket = get_netlink_socket(
+            tracee, (int)peek_reg(tracee, ORIGINAL, SYSARG_1));
+    if (socket == NULL || socket->fake || !socket->ack_pending)
         return;
 
     result = (int) peek_reg(tracee, CURRENT, SYSARG_RESULT);
@@ -1352,7 +1315,7 @@ void handle_netlink_reply_exit(Tracee *tracee, word_t syscall_number)
             break;
 
         if (   hdr.nlmsg_type == NLMSG_ERROR
-            && hdr.nlmsg_seq  == tracee->netlink_ack_seq) {
+            && hdr.nlmsg_seq  == socket->ack_seq) {
             memcpy(&error, reply + off + NLMSG_HDRLEN, sizeof(error));
             if (error != -EPERM && error != -EACCES)
                 break;
@@ -1370,7 +1333,7 @@ void handle_netlink_reply_exit(Tracee *tracee, word_t syscall_number)
     }
 
     if ((flags & MSG_PEEK) == 0)
-        tracee->netlink_ack_pending = false;
+        socket->ack_pending = false;
 }
 
 static size_t nl_add_attr(uint8_t *buf, size_t off, size_t max,
@@ -1919,7 +1882,7 @@ static size_t relay_route_dump(const uint8_t *req, size_t req_len,
     return off;
 }
 
-static void build_fake_netlink_reply(Tracee *tracee, struct fake_netlink_socket *sock,
+static void build_fake_netlink_reply(Tracee *tracee, NetlinkSocket *sock,
                                      word_t buf_addr, word_t buf_len)
 {
     uint8_t req[256] __attribute__((aligned(8)));
@@ -1927,7 +1890,7 @@ static void build_fake_netlink_reply(Tracee *tracee, struct fake_netlink_socket 
     struct nlmsghdr hdr;
     uint8_t *out;
     size_t   max = MAX_FAKE_NETLINK_REPLY;
-    uint32_t pid = (uint32_t) tracee->pid;
+    uint32_t pid = sock->port_id;
     uint32_t seq = 0;
     uint16_t type, flags;
     bool dump;
@@ -1937,7 +1900,7 @@ static void build_fake_netlink_reply(Tracee *tracee, struct fake_netlink_socket 
     sock->reply_off = 0;
 
     if (sock->reply == NULL) {
-        sock->reply = talloc_size(tracee, max);
+        sock->reply = talloc_size(sock, max);
         if (sock->reply == NULL)
             return;
     }
@@ -2043,7 +2006,7 @@ static size_t fake_netlink_datagram_len(const uint8_t *reply, size_t len)
     return (off == 0 || off > len) ? len : off;
 }
 
-static size_t pending_fake_netlink_datagram(const struct fake_netlink_socket *sock,
+static size_t pending_fake_netlink_datagram(const NetlinkSocket *sock,
                                             const uint8_t **reply)
 {
     if (sock->reply_len == 0)
@@ -2054,7 +2017,7 @@ static size_t pending_fake_netlink_datagram(const struct fake_netlink_socket *so
     return fake_netlink_datagram_len(*reply, sock->reply_len - sock->reply_off);
 }
 
-static void consume_fake_netlink_datagram(struct fake_netlink_socket *sock,
+static void consume_fake_netlink_datagram(NetlinkSocket *sock,
                                           size_t datagram)
 {
     sock->reply_off += datagram;
@@ -2336,18 +2299,19 @@ int translate_syscall_enter(Tracee *tracee)
         status = 0;
         break;
 
+    case PR_pipe2:
+        tracee->sysexit_pending = true;
+        tracee->restart_how = PTRACE_SYSCALL;
+        status = 0;
+        break;
+
     case PR_close: {
-        /* 上游 a581fbc07：在 close 真正执行前，若 fd 是匿名管道读端，
-         * 在 tracer 里开一个 shadow 引用，避免 ptrace 序列化导致子写端
-         * 在父读端关闭后 EPIPE（进程替换等场景）。 */
         int closed_fd = (int)peek_reg(tracee, CURRENT, SYSARG_1);
-        shadow_pipe_read_end(tracee->pid, closed_fd);
-        /* Losing a cache entry on a failed close is safe; keeping a stale
-         * entry could make a closed procfd appear to remain valid. */
+        /* Procfd/dirfd and Netlink bookkeeping still needs close notifications.
+         * Pipe shadows are installed at pipe2 exit instead of probing here. */
         forget_proc_fd_path(tracee->pid, closed_fd);
         /* 上游 4abc88b / 87af48f：关闭 netlink fd 时从跟踪表移除。 */
-        unmark_fake_netlink_fd(tracee, closed_fd);
-        unmark_netlink_route_fd(tracee, closed_fd);
+        forget_netlink_fd(tracee, closed_fd);
         break;
     }
 
@@ -2577,15 +2541,18 @@ int translate_syscall_enter(Tracee *tracee)
     case PR_getsockname:
     case PR_getpeername:{
         int size;
+        int fd = (int)peek_reg(tracee, CURRENT, SYSARG_1);
+        NetlinkSocket *sock = (syscall_number == PR_getsockname ||
+                              syscall_number == PR_getpeername)
+            ? fake_netlink_socket(tracee, fd) : NULL;
 
         /* 上游 30e0644：假 netlink fd 返回 sockaddr_nl，避免 iproute2
          * 报 "Wrong address length 2"。 */
-        if ((syscall_number == PR_getsockname || syscall_number == PR_getpeername)
-            && is_fake_netlink_fd(tracee, peek_reg(tracee, CURRENT, SYSARG_1))) {
+        if (sock != NULL) {
             word_t addr_ptr = peek_reg(tracee, CURRENT, SYSARG_2);
             word_t size_ptr = peek_reg(tracee, CURRENT, SYSARG_3);
-            int    rc = write_fake_netlink_sockname(tracee, addr_ptr, size_ptr,
-                                                    (uint32_t) tracee->pid);
+            int rc = write_fake_netlink_sockname(tracee, addr_ptr, size_ptr,
+                                                 sock->port_id);
 
             poke_reg(tracee, SYSARG_RESULT, (word_t) rc);
             set_sysnum(tracee, PR_void);
@@ -2606,16 +2573,14 @@ int translate_syscall_enter(Tracee *tracee)
         word_t domain = peek_reg(tracee, CURRENT, SYSARG_1);
         word_t protocol = peek_reg(tracee, CURRENT, SYSARG_3);
         if (domain == AF_NETLINK && protocol == NETLINK_ROUTE) {
-            if (host_blocks_af_netlink(tracee)) {
+            tracee->pending_netlink_socket = true;
+            tracee->pending_netlink_socket_fake = host_blocks_af_netlink(tracee);
+            if (tracee->pending_netlink_socket_fake) {
                 word_t type = peek_reg(tracee, CURRENT, SYSARG_2);
                 poke_reg(tracee, SYSARG_1, AF_UNIX);
-                poke_reg(tracee, SYSARG_2, SOCK_DGRAM | (type & SOCK_CLOEXEC));
+                poke_reg(tracee, SYSARG_2,
+                         SOCK_DGRAM | (type & (SOCK_NONBLOCK | SOCK_CLOEXEC)));
                 poke_reg(tracee, SYSARG_3, 0);
-                tracee->pending_fake_netlink_socket = true;
-            }
-            else {
-                /* 真实 socket：若 tracee 认为自己有独立 netns，仍需 ACK 仿真。 */
-                tracee->pending_real_netlink_socket = true;
             }
             tracee->sysexit_pending = true;
             tracee->restart_how = PTRACE_SYSCALL;
@@ -2628,7 +2593,7 @@ int translate_syscall_enter(Tracee *tracee)
         int fd = (int)peek_reg(tracee, CURRENT, SYSARG_1);
         word_t buf = peek_reg(tracee, CURRENT, SYSARG_2);
         word_t len = peek_reg(tracee, CURRENT, SYSARG_3);
-        struct fake_netlink_socket *sock = fake_netlink_socket(tracee, fd);
+        NetlinkSocket *sock = fake_netlink_socket(tracee, fd);
 
         if (sock != NULL) {
             build_fake_netlink_reply(tracee, sock, buf, len);
@@ -2655,7 +2620,7 @@ int translate_syscall_enter(Tracee *tracee)
         int fd = (int)peek_reg(tracee, CURRENT, SYSARG_1);
         word_t msghdr_addr = peek_reg(tracee, CURRENT, SYSARG_2);
         word_t base = 0, len = 0;
-        struct fake_netlink_socket *sock = fake_netlink_socket(tracee, fd);
+        NetlinkSocket *sock = fake_netlink_socket(tracee, fd);
 
         if (sock != NULL) {
             word_t total = 0;
@@ -2695,7 +2660,7 @@ int translate_syscall_enter(Tracee *tracee)
 
     case PR_recvfrom: {
         int fd = (int)peek_reg(tracee, CURRENT, SYSARG_1);
-        struct fake_netlink_socket *sock = fake_netlink_socket(tracee, fd);
+        NetlinkSocket *sock = fake_netlink_socket(tracee, fd);
 
         if (sock != NULL) {
             word_t buf       = peek_reg(tracee, CURRENT, SYSARG_2);
@@ -2740,7 +2705,7 @@ int translate_syscall_enter(Tracee *tracee)
 
     case PR_recvmsg: {
         int fd = (int)peek_reg(tracee, CURRENT, SYSARG_1);
-        struct fake_netlink_socket *sock = fake_netlink_socket(tracee, fd);
+        NetlinkSocket *sock = fake_netlink_socket(tracee, fd);
 
         if (sock != NULL) {
             word_t msghdr_addr = peek_reg(tracee, CURRENT, SYSARG_2);

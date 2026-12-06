@@ -9,6 +9,7 @@
 #include <fcntl.h>
 
 #include "execve/execve.h"
+#include "syscall/netlink_fds.h"
 #include "execve/elf.h"
 #include "loader/script.h"
 #include "tracee/reg.h"
@@ -327,6 +328,8 @@ void translate_execve_exit(Tracee *tr)
     res = peek_reg(tr, CURRENT, SYSARG_RESULT);
     if ((int)res < 0)
         return;
+
+    unshare_netlink_fds_after_execve(tr);
 
     /* A successful exec invalidates the previous program's procfs copy.
      * Drop only this tracee's reference; a forked child may still use it. */

@@ -28,14 +28,9 @@
 
 /**
  * If @tracee_fd is a pipe read end in @tracee_pid's fd table, open a
- * shadow reference to it in proot's own process space.  Must be called
- * at sysenter of close(), before the fd is released.
- *
- * The shadow keeps the pipe alive for child writers after the parent
- * closes its copy of the read end early (ptrace serialisation makes
- * this happen routinely, causing EPIPE in process substitution).
- * The shadow is never read — data remains in the pipe buffer for any
- * legitimate reader (diff, cat, …).
+ * short-lived shadow reference to it in the tracer. Call after a
+ * successful pipe2(2), before the stopped tracee resumes. The check is
+ * deliberately moved off the high-frequency close(2) path.
  */
 void shadow_pipe_read_end(pid_t tracee_pid, int tracee_fd);
 

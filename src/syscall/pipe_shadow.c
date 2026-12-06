@@ -29,11 +29,12 @@
  * The child's write() then returns EPIPE, causing bash to print
  * "Broken pipe" for process substitution (`echo <(echo a)`).
  *
- * The fix: at PR_close sysenter (before the fd is released), if the fd
- * is a pipe read end, proot opens its own reference via
- * /proc/<pid>/fd/<fd>.  This keeps the pipe alive so writers do not
- * get EPIPE.  We do NOT read from the shadow — the data remains in the
- * pipe buffer for any legitimate reader (diff, cat, …).
+ * The fix: when pipe2(2) returns successfully, proot opens its own
+ * reference to the read end via /proc/<pid>/fd/<fd>.  The extra reader
+ * is kept only for the race window; existing bounded reaping releases
+ * it when writers are gone, the pipe fills, or the age limit expires.
+ * We do NOT read from the shadow — the data remains in the pipe buffer
+ * for any legitimate reader (diff, cat, …).
  *
  * A shadow only papers over a scheduling race, so it must not outlive
  * it: holding one forever hands the guest a reader that never reads,

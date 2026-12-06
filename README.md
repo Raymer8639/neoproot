@@ -23,11 +23,10 @@ GitHub Release assets are **ARM64 Linux (glibc)** CI builds. Termux needs a **lo
 - [Build notes](#build-notes)
 - [Contributing and support](#contributing-and-support)
 
-Current release: **v6.0.4.1** (`x.y.z.a`). The one-command install is now a transaction
-(verified downloads, staging, per-file atomic replacement, rollback, `--recover`), the
-installer lock works on Android where `link(2)` is denied, and this release adds the short
-old/new performance gate plus fixes for `no_new_privs` commit timing and the `sendmmsg`
-fast path. See the [CHANGELOG](CHANGELOG.md) for verified coverage and boundaries.
+Current release: **v6.0.5.0** (`x.y.z.a`). The fast backend speeds up lookups in large guest
+binding tables, moves pipe inspection to `pipe2()` completion, and shares emulated Netlink
+socket state across descriptor copies and threads. See the [CHANGELOG](CHANGELOG.md) for
+verification results.
 
 ## Install (one command)
 
@@ -123,10 +122,10 @@ What that buys:
 - **a stale `neoproot-um` is not left behind.** If the um backend was not
   installed, a leftover link from an earlier install is not resurrected.
 
-To update using the v6.0.4.1 release installer directly:
+To update using the v6.0.5.0 release installer directly:
 
 ```sh
-curl -fsSL https://github.com/Raymer8639/neoproot/releases/download/v6.0.4.1/install.sh | sh -s -- --update --version v6.0.4.1
+curl -fsSL https://github.com/Raymer8639/neoproot/releases/download/v6.0.5.0/install.sh | sh -s -- --update --version v6.0.5.0
 ```
 
 A failed runtime download preserves the old destination file and leaves runtime
