@@ -22,9 +22,13 @@ env -i PATH=/usr/bin:/bin clang -std=c23 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
 env -i PATH=/usr/bin:/bin clang -std=c23 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
     -I"$repo_dir/src" -O1 -g -ffunction-sections -fdata-sections \
     -c "$repo_dir/src/tracee/statx.c" -o "$build_dir/statx.o"
+env -i PATH=/usr/bin:/bin clang -std=c23 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
+    -I"$repo_dir/src" -O1 -g -ffunction-sections -fdata-sections \
+    -c "$repo_dir/src/syscall/netlink_fds.c" -o "$build_dir/netlink_fds.o"
 for name in lifecycle events sigsys; do
     extra_objects=
     if [ "$name" = sigsys ]; then extra_objects="$build_dir/statx.o"; fi
+    if [ "$name" = lifecycle ]; then extra_objects="$build_dir/netlink_fds.o"; fi
     # Existing project inline wrappers use static functions with external linkage.
     env -i PATH=/usr/bin:/bin clang -std=c23 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
         -I"$repo_dir/src" -O1 -g -Wall -Wextra -Wno-static-in-inline \

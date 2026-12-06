@@ -3,6 +3,16 @@
 本项目从 Gitee 上游 [proot-scicat](https://gitee.com/scicat-team/proot-scicat) 接手维护。
 以下版本记录整理自上游 git 历史。
 
+## [v6.0.5.0] - 2026-12-06
+
+**Fast 后端绑定查找、管道和 Netlink 改进**
+
+- 大型 guest 绑定表按路径首组件的首字节缩小查找范围，保留最长前缀匹配和原有失效规则。真机交错 A/B 中，128 条绑定的查询中位耗时约从 594 ns 降到 111 ns。该数据衡量热缓存查找。
+- 管道读端的临时引用改在 `pipe2()` 成功返回时建立，省去 `close()` 上的管道探测。路径别名和描述符状态清理仍使用原有停靠。
+- Netlink 仿真按 `CLONE_FILES` 共享描述符表，`fork` 和 `dup` 保留同一 socket 的待收回复与 port ID。处理 `exec`、`CLOEXEC` 和 fd 复用，保留 `SOCK_NONBLOCK`。
+- 包含上游同步 PR #107 的兼容性修复，包括绑定列表析构、路径尾点、`chdir` 错误码、F2FS 探针、ELF 程序头批读、信号退出码和 `statx` 错误传递。见[上游同步记录](proot/UPSTREAM-SYNC-2026-12-05.md)。
+- ARM64 构建、Termux 原生候选的 8 组回归和 Arch 启动脚本验收通过。新改动无需 Android root。试用版沿用原有系统调用追踪路径。
+
 ## [v6.0.4.1] - 2026-11-15
 
 **修复：Release metadata 为空时一键安装中断**

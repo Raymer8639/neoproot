@@ -17,6 +17,7 @@
 #include <pthread.h>
 
 #include "tracee/tracee.h"
+#include "syscall/netlink_fds.h"
 #include "tracee/reg.h"
 #include "tracee/mem.h"
 #include "path/binding.h"
@@ -198,6 +199,15 @@ static Tracee *new_tracee(pid_t pid) {
     tracee_list_lock_release();
 
     t->life_context = talloc_new(t);
+    if (UNLIKELY(!t->life_context)) {
+        TALLOC_FREE(t);
+        return NULL;
+    }
+    t->netlink_fds = new_netlink_fds(t);
+    if (UNLIKELY(!t->netlink_fds)) {
+        TALLOC_FREE(t);
+        return NULL;
+    }
     return t;
 }
 
@@ -457,6 +467,14 @@ static int read_proc_status_ids(pid_t pid, pid_t *tgid, pid_t *ppid, pid_t *trac
 	return (found == 7 ? 0 : -1);
 }
 
+pid_t tracee_tgid(pid_t pid)
+{
+	pid_t tgid = pid, ppid, tracer;
+	if (read_proc_status_ids(pid, &tgid, &ppid, &tracer) < 0)
+		return pid;
+	return tgid;
+}
+
 /**
  * Return the stack pointer the child of the fork-like syscall @parent
  * is stopped in starts with: the stack the syscall was given, if any,
@@ -674,6 +692,12 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
         return -ENOMEM;
 
     inherit_proc_fd_paths(parent->pid, child->pid);
+    if (inherit_netlink_fds(child, parent,
+                            (clone_flags & CLONE_FILES) != 0) < 0) {
+        VERBOSE(parent, 1, "vpid %" PRIu64 ": could not inherit netlink fd table",
+                parent->vpid);
+        return -ENOMEM;
+    }
 
     child->verbose    = parent->verbose;
     child->seccomp    = parent->seccomp;
@@ -784,16 +808,6 @@ static int attach_child(Tracee *parent, word_t clone_flags, pid_t pid)
     child->fake_netns = parent->fake_netns || parent->clone_stripped_newnet;
     parent->clone_stripped_newnet = false;
 
-    for (int i = 0; i < parent->fake_netlink_fds_count; i++) {
-        child->fake_netlink_fds[i].fd = parent->fake_netlink_fds[i].fd;
-        child->fake_netlink_fds[i].reply = NULL;
-        child->fake_netlink_fds[i].reply_len = 0;
-        child->fake_netlink_fds[i].reply_off = 0;
-    }
-    child->fake_netlink_fds_count = parent->fake_netlink_fds_count;
-    memcpy(child->netlink_route_fds, parent->netlink_route_fds,
-           sizeof(child->netlink_route_fds));
-    child->netlink_route_fds_count = parent->netlink_route_fds_count;
 
     child->exe     = talloc_reference(child, parent->exe);
     child->qemu    = talloc_reference(child, parent->qemu);

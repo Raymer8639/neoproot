@@ -83,10 +83,21 @@
 	talloc_unlink((tracee)->fs->bindings.name, binding);		\
 } while (0)
 
+typedef struct binding_component_range {
+	unsigned char first;
+	size_t start;
+	size_t end;
+} BindingComponentRange;
+
 typedef struct binding_cache {
 	Binding **entries;
 	size_t count;
 	const char *cached_root;
+	Binding *root_binding;
+	Binding **component_entries;
+	size_t component_count;
+	BindingComponentRange *component_ranges;
+	size_t component_range_count;
 } BindingCache;
 
 static ALWAYS_INLINE BindingCache *get_binding_cache(const Tracee *restrict tracee) {
@@ -112,8 +123,13 @@ static ALWAYS_INLINE void invalidate_binding_cache(const Tracee *restrict tracee
 	if (UNLIKELY(!cache))
 		return;
 	TALLOC_FREE(cache->entries);
+	TALLOC_FREE(cache->component_entries);
+	TALLOC_FREE(cache->component_ranges);
 	cache->count = 0;
+	cache->component_count = 0;
+	cache->component_range_count = 0;
 	cache->cached_root = NULL;
+	cache->root_binding = NULL;
 	if (tracee->pid > 0)
 		clear_translated_dirfds(tracee->pid);
 }
@@ -141,6 +157,79 @@ static void build_guest_binding_cache(const Tracee *restrict tracee) {
 	qsort(tab, n, sizeof(Binding *), compare_by_desc_length);
 	cache->entries = tab;
 	cache->count = n;
+	if (n < 16)
+		return; /* avoid index memory/build overhead for tiny binding sets */
+
+	size_t counts[256] = {0};
+	size_t roots = 0;
+	size_t valid = 0;
+	size_t largest_bucket = 0;
+	for (size_t i = 0; i < n; ++i) {
+		Binding *entry = tab[i];
+		if (entry->guest.length == 1 && entry->guest.path[0] == '/') {
+			if (cache->root_binding == NULL)
+				cache->root_binding = entry;
+			++roots;
+			continue;
+		}
+		if (entry->guest.length < 2 || entry->guest.path[0] != '/')
+			continue; /* malformed/noncanonical entries keep the old scan */
+		++counts[(unsigned char)entry->guest.path[1]];
+		++valid;
+	}
+
+	/* If any entry cannot be indexed without changing old lookup semantics,
+	 * keep using the original longest-prefix table for this set. */
+	size_t indexed = n - roots;
+	if (indexed == 0 || valid != indexed)
+		return;
+	size_t distinct_buckets = 0;
+	for (size_t i = 0; i < 256; ++i) {
+		if (counts[i] > largest_bucket)
+			largest_bucket = counts[i];
+		if (counts[i] != 0)
+			++distinct_buckets;
+	}
+	if (largest_bucket == indexed || distinct_buckets < 2)
+		return;
+
+	size_t offsets[257];
+	offsets[0] = 0;
+	for (size_t i = 0; i < 256; ++i)
+		offsets[i + 1] = offsets[i] + counts[i];
+	BindingComponentRange *ranges = talloc_array(cache, BindingComponentRange,
+							     distinct_buckets);
+	if (UNLIKELY(ranges == NULL))
+		return;
+	Binding **bucketed = talloc_array(cache, Binding *, indexed);
+	if (UNLIKELY(bucketed == NULL)) {
+		TALLOC_FREE(ranges);
+		return;
+	}
+	size_t cursor[256];
+	for (size_t i = 0; i < 256; ++i)
+		cursor[i] = offsets[i];
+	for (size_t i = 0; i < n; ++i) {
+		Binding *entry = tab[i];
+		if (entry->guest.length == 1 && entry->guest.path[0] == '/')
+			continue;
+		unsigned bucket = (unsigned char)entry->guest.path[1];
+		bucketed[cursor[bucket]++] = entry;
+	}
+	size_t range = 0;
+	for (size_t i = 0; i < 256; ++i) {
+		if (counts[i] == 0)
+			continue;
+		ranges[range++] = (BindingComponentRange){
+			.first = (unsigned char)i,
+			.start = offsets[i],
+			.end = offsets[i + 1],
+		};
+	}
+	cache->component_entries = bucketed;
+	cache->component_count = indexed;
+	cache->component_ranges = ranges;
+	cache->component_range_count = distinct_buckets;
 }
 
 static Binding *find_best_prefix(const Tracee *restrict tracee, const char *restrict path, size_t path_len) {
@@ -149,6 +238,36 @@ static Binding *find_best_prefix(const Tracee *restrict tracee, const char *rest
 		build_guest_binding_cache(tracee);
 	if (UNLIKELY(!cache || !cache->entries || cache->count == 0))
 		return NULL;
+
+	if (cache->component_entries != NULL && path_len >= 2 && path[0] == '/') {
+		unsigned char bucket = (unsigned char)path[1];
+		size_t low = 0, high = cache->component_range_count;
+		while (low < high) {
+			size_t mid = low + (high - low) / 2;
+			if (cache->component_ranges[mid].first < bucket)
+				low = mid + 1;
+			else
+				high = mid;
+		}
+		if (low < cache->component_range_count &&
+		    cache->component_ranges[low].first == bucket) {
+			for (size_t i = cache->component_ranges[low].start;
+			     i < cache->component_ranges[low].end; ++i) {
+				Binding *b = cache->component_entries[i];
+				if (b->guest.length > path_len)
+					continue;
+				if (b->guest.length < path_len && path[b->guest.length] != '/')
+					continue;
+				if (fast_strncmp(b->guest.path, path, b->guest.length) == 0)
+					return b;
+			}
+		}
+		/* The root binding is shorter than every indexed candidate. */
+		return cache->root_binding;
+	}
+
+	/* Keep the established behavior for small sets or if index allocation
+	 * failed / the binding set contained a noncanonical entry. */
 	const char path_first = path[0];
 	for (size_t i = 0; i < cache->count; ++i) {
 		Binding *b = cache->entries[i];

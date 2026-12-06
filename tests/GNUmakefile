@@ -24,6 +24,10 @@ TEST_SCRIPTS = test-upstream-20261205.sh test-upstream-core.sh test-upstream-rea
 	test-link2symlink-git-objects.sh \
 	test-link2symlink-node-workflow.sh \
 	test-binding-cache.sh \
+	test-binding-index.sh \
+	test-pipe-shadow.sh \
+	test-netlink-socket-flags.sh \
+	test-738b8dfc.sh \
 	test-openat2.sh \
 	test-faccessat2.sh \
 	test-fchmodat2.sh \

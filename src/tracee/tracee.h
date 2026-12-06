@@ -24,6 +24,7 @@ struct bindings;
 struct load_info;
 struct extensions;
 struct chained_syscalls;
+struct netlink_fds;
 
 /* File system namespace */
 typedef struct {
@@ -86,27 +87,9 @@ typedef struct tracee {
 	/* 上游 87af48f：该 tracee 认为自己拥有独立网络命名空间。 */
 	bool         fake_netns;
 
-	/* 上游 4abc88b + f97b627：AF_NETLINK 仿真。每个被替换的 socket
-	 * 有自己独立的 pending reply，避免多 socket 互相串。 */
-#define MAX_FAKE_NETLINK_FDS 8
-#define MAX_FAKE_NETLINK_REPLY 8192
-	struct fake_netlink_socket {
-		int fd;
-		uint8_t *reply;
-		size_t reply_len;
-		size_t reply_off;
-	} fake_netlink_fds[MAX_FAKE_NETLINK_FDS];
-	int          fake_netlink_fds_count;
-	bool         pending_fake_netlink_socket;
-
-	/* 上游 87af48f：真实 NETLINK_ROUTE socket 的跟踪与 ACK 仿真。 */
-#define MAX_NETLINK_ROUTE_FDS 8
-	int          netlink_route_fds[MAX_NETLINK_ROUTE_FDS];
-	int          netlink_route_fds_count;
-	bool         pending_real_netlink_socket;
-	bool         netlink_ack_pending;
-	int          netlink_ack_fd;
-	uint32_t     netlink_ack_seq;
+	struct netlink_fds *netlink_fds;
+	bool pending_netlink_socket;
+	bool pending_netlink_socket_fake;
 
 	/* Ptrace: tracer side */
 	struct {
@@ -270,6 +253,7 @@ extern void resolve_pending_child(Tracee *parent);
 extern void adopt_held_children(void);
 extern int unshare_file_system_namespace(Tracee *tracee);
 extern Tracee *new_dummy_tracee(TALLOC_CTX *context);
+extern pid_t tracee_tgid(pid_t pid);
 extern void terminate_tracee(Tracee *tracee);
 extern void free_terminated_tracees();
 extern int swap_config(Tracee *tracee1, Tracee *tracee2);

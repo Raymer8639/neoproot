@@ -450,6 +450,7 @@ static FilteredSysnum proot_sysnums[] = {
     { PR_open,          0 },
     { PR_openat,        0 },
     { PR_openat2,       0 },
+    { PR_pipe2,         FILTER_SYSEXIT },
     { PR_pivot_root,    FILTER_SYSEXIT },
     { PR_prctl,         FILTER_SYSEXIT },
     { PR_prlimit64,     FILTER_SYSEXIT },
