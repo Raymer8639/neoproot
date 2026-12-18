@@ -6,6 +6,8 @@
 
 GitHub Release 资产是 **ARM64 Linux（glibc）** CI 产物。Termux 必须用 **本机 bionic** 编译，不要把这些文件装进 `$PREFIX/bin/neoproot`。
 
+> **项目状态（2026-12-19）：** neoproot 的优化已做到极限——剩余开销来自 ptrace 本身。目前没什么实质性可做的了，因此本仓库可能很少更新（只会有零星的 bug 修复和小兼容性补丁）。
+
 [![CI](https://github.com/Raymer8639/neoproot/actions/workflows/ci.yml/badge.svg)](https://github.com/Raymer8639/neoproot/actions/workflows/ci.yml)
 ![平台](https://img.shields.io/badge/platform-ARM64%20%2F%20Android-blue)
 ![语言](https://img.shields.io/badge/language-C23%20%2F%20C%2B%2B23-orange)
