@@ -6,6 +6,8 @@ An ARM64-focused PRoot fork for Android/Termux containers. neoproot targets deve
 
 GitHub Release assets are **ARM64 Linux (glibc)** CI builds. Termux needs a **local bionic** build; do not install those assets as `$PREFIX/bin/neoproot`.
 
+> **Project status (2026-12-19):** neoproot's optimization has reached its practical limit — the remaining overhead is intrinsic to ptrace. Little meaningful work is left, so this repository may be updated only rarely (occasional bug fixes and small compatibility patches).
+
 [![CI](https://github.com/Raymer8639/neoproot/actions/workflows/ci.yml/badge.svg)](https://github.com/Raymer8639/neoproot/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-ARM64%20%2F%20Android-blue)
 ![Language](https://img.shields.io/badge/language-C23%20%2F%20C%2B%2B23-orange)
